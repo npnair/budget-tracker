@@ -54,6 +54,12 @@
   #error { background: #2a1d1d; border: 1px solid var(--red); color: #f3b5ac;
            padding: 16px; border-radius: 12px; display: none; }
   canvas { max-height: 300px; }
+  select.cat { font: inherit; font-size: 12px; color: var(--text); background: var(--line);
+               border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; cursor: pointer; }
+  select.cat:hover { border-color: var(--accent); }
+  select.cat:disabled { opacity: .5; cursor: wait; }
+  #note { color: var(--muted); font-size: 13px; min-height: 18px; margin: -4px 0 8px; }
+  th.num { text-align: right; }
 </style>
 </head>
 <body>
@@ -79,6 +85,7 @@
 
   <div class="card" style="margin-top:16px">
     <h2>Recent transactions</h2>
+    <div id="note">Change a category to fix that merchant everywhere, including future imports.</div>
     <table>
       <thead><tr><th>Date</th><th>Description</th><th>Category</th><th class="num">Amount</th></tr></thead>
       <tbody id="txns"></tbody>
@@ -101,23 +108,24 @@ function showError(msg) {
   el.textContent = msg;
 }
 
-async function main() {
-  if (typeof SUPABASE_URL === "undefined" || SUPABASE_URL.includes("YOUR-PROJECT")) {
-    showError("Copy config.example.js to config.js, add your SUPABASE_URL and SUPABASE_ANON_KEY, then reload.");
-    return;
-  }
-  const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+const esc = s => String(s).replace(/[&<>"']/g,
+  c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
+let sb, chart;
+
+async function main() {
   const [{ data: cat, error: e1 },
          { data: budg, error: e2 },
-         { data: tx, error: e3 }] = await Promise.all([
+         { data: tx, error: e3 },
+         { data: cats, error: e4 }] = await Promise.all([
     sb.from("v_category_month").select("*").order("month", { ascending: false }),
     sb.from("v_budget_status").select("*"),
     sb.from("transactions")
-      .select("txn_date, raw_description, amount, categories(name)")
+      .select("txn_date, raw_description, description, amount, category_id")
       .order("txn_date", { ascending: false }).limit(50),
+    sb.from("categories").select("id, name").order("name"),
   ]);
-  if (e1 || e2 || e3) { showError((e1||e2||e3).message); return; }
+  if (e1 || e2 || e3 || e4) { showError((e1||e2||e3||e4).message); return; }
 
   // Latest month present in the data
   const latest = cat.length ? cat[0].month : null;
@@ -140,7 +148,8 @@ async function main() {
   // Doughnut: expense categories, biggest first
   const spend = rows.filter(r => r.kind === "expense" && Number(r.spent) > 0)
                     .sort((a, b) => b.spent - a.spent);
-  new Chart(document.getElementById("chart"), {
+  if (chart) chart.destroy();
+  chart = new Chart(document.getElementById("chart"), {
     type: "doughnut",
     data: {
       labels: spend.map(r => r.category),
@@ -165,19 +174,49 @@ async function main() {
       </div>`;
     }).join("");
 
-  // Recent transactions
+  // Recent transactions, each with a category picker
   document.getElementById("txns").innerHTML = tx.map(t => {
     const amt = Number(t.amount);
+    const opts = cats.map(c =>
+      `<option value="${c.id}"${c.id === t.category_id ? " selected" : ""}>${esc(c.name)}</option>`
+    ).join("");
     return `<tr>
       <td>${t.txn_date}</td>
-      <td>${t.raw_description}</td>
-      <td><span class="pill">${t.categories ? t.categories.name : "—"}</span></td>
+      <td>${esc(t.raw_description)}</td>
+      <td><select class="cat" data-merchant="${esc(t.description)}"
+                  data-was="${t.category_id}">${opts}</select></td>
       <td class="num ${amt<0?'spend':'earn'}">${money(amt)}</td>
     </tr>`;
   }).join("");
 }
 
-main().catch(err => showError(err.message));
+// A correction teaches merchant_map and re-tags that merchant's past rows.
+document.getElementById("txns").addEventListener("change", async e => {
+  const sel = e.target;
+  if (!sel.matches("select.cat")) return;
+  const note = document.getElementById("note");
+  const merchant = sel.dataset.merchant;
+  const name = sel.options[sel.selectedIndex].text;
+  sel.disabled = true;
+  const { data: n, error } = await sb.rpc("recategorize_merchant",
+    { p_merchant: merchant, p_category_id: sel.value });
+  if (error) {
+    sel.value = sel.dataset.was;
+    sel.disabled = false;
+    note.textContent = `Could not save: ${error.message}`;
+    return;
+  }
+  note.textContent = `"${merchant}" is now ${name}: ${n} transaction${n === 1 ? "" : "s"} updated, `
+                   + `and future imports will use it.`;
+  await main();
+});
+
+if (typeof SUPABASE_URL === "undefined" || SUPABASE_URL.includes("YOUR-PROJECT")) {
+  showError("Copy config.example.js to config.js, add your SUPABASE_URL and SUPABASE_ANON_KEY, then reload.");
+} else {
+  sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+  main().catch(err => showError(err.message));
+}
 </script>
 </body>
 </html>

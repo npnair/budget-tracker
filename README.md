@@ -31,7 +31,13 @@ bank CSV ──> import_transactions.py ──> Postgres (Supabase) ──> SQL 
    description. `transactions.fingerprint` is `UNIQUE`, and the bulk insert uses
    `ON CONFLICT (fingerprint) DO NOTHING`, so re-importing a statement with overlapping dates never
    double-counts. Each import is recorded in `import_batches` with its filename and row count.
-5. **Report.** Two SQL views do the aggregation: `v_category_month` (spend per category per month)
+5. **Correct.** Each transaction in the dashboard has a category picker. Changing it calls
+   `recategorize_merchant()` (`merchant_corrections.sql`), a Postgres function that, in one
+   transaction, upserts the merchant into `merchant_map` and re-tags every past transaction with
+   the same cleaned merchant name. Because the importer checks `merchant_map` before the rules,
+   future imports use the correction too. A correction applies per cleaned merchant name, so it is
+   only as good as the regex cleaning in step 2.
+6. **Report.** Two SQL views do the aggregation: `v_category_month` (spend per category per month)
    and `v_budget_status` (budget vs. actual). The dashboard reads them through the Supabase REST API.
 
 ## Schema
@@ -46,7 +52,7 @@ Python (psycopg2), PostgreSQL on Supabase, SQL, JavaScript, Chart.js. No framewo
 ## Run it
 
 1. Create a Supabase project and run, in the SQL editor, in order: `schema.sql`,
-   `seed_rules.sql`, `seed_budgets_views.sql`.
+   `seed_rules.sql`, `seed_budgets_views.sql`, `merchant_corrections.sql`.
 2. Create `.env` next to the script with your connection string (never commit it):
    ```
    DATABASE_URL=postgresql://postgres:<password>@db.<project>.supabase.co:5432/postgres
@@ -62,9 +68,9 @@ Python (psycopg2), PostgreSQL on Supabase, SQL, JavaScript, Chart.js. No framewo
 
 ## Status and next steps
 
-Done: schema, import pipeline, rule-based categorization, reporting views, dashboard.
+Done: schema, import pipeline, rule-based categorization, reporting views, dashboard,
+category corrections that write to `merchant_map`.
 
 Not built yet:
-- A UI to correct a category. `merchant_map` and its read path exist, but nothing writes to it yet.
 - Multi-user support (Supabase Auth plus row-level security per user).
 - Web-based CSV upload in place of the local Python script, and a hosted deployment.
